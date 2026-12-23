@@ -149,19 +149,18 @@ func (c *ClientConfig) validate() error {
 		if err != nil {
 			return fmt.Errorf("invalid certificate: %w", err)
 		}
-		block, _ := pem.Decode([]byte(cert))
-		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		if _, err := x509.ParseCertificate(cert.Bytes); err != nil {
 			return fmt.Errorf("invalid certificate: %w", err)
 		}
-		tr.Cert = cert
+		tr.Cert = toPEM("CERTIFICATE", cert.Bytes)
 	}
 	if be.PK != "" {
 		key, err := firstBlock(be.PK, "PRIVATE KEY")
 		if err != nil {
 			return fmt.Errorf("invalid SSH private key: %w", err)
 		}
-		be.PK = key
-		if _, err := ssh.ParsePrivateKey([]byte(key)); err != nil {
+		be.PK = string(pem.EncodeToMemory(key)) // with the headers of an encrypted key
+		if _, err := ssh.ParsePrivateKey([]byte(be.PK)); err != nil {
 			if isPassphraseError(err) {
 				return fmt.Errorf("the SSH private key has a passphrase, which isn't supported")
 			}
@@ -171,18 +170,18 @@ func (c *ClientConfig) validate() error {
 	return nil
 }
 
-// firstBlock returns, as PEM, the first block of a PEM file whose type ends in
+// firstBlock returns the first block of a PEM file whose type ends in
 // blockType. dnstm v0.7 shares the server's whole file, which may hold more
 // than the one certificate or key that is needed.
-func firstBlock(pemText, blockType string) (string, error) {
+func firstBlock(pemText, blockType string) (*pem.Block, error) {
 	rest := []byte(pemText)
 	for {
 		var block *pem.Block
 		if block, rest = pem.Decode(rest); block == nil {
-			return "", fmt.Errorf("no PEM %s", strings.ToLower(blockType))
+			return nil, fmt.Errorf("no PEM %s", strings.ToLower(blockType))
 		}
 		if strings.HasSuffix(block.Type, blockType) {
-			return string(pem.EncodeToMemory(block)), nil
+			return block, nil
 		}
 	}
 }

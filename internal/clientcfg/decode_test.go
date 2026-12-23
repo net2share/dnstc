@@ -194,8 +194,10 @@ func TestDecodeErrors(t *testing.T) {
 		"cert not base64":      base + "&cert=!!",
 		"cert not DER":         base + "&cert=AAAA",
 		"cert not PEM in JSON": jsonURL(`{"transport":{"type":"slipstream","domain":"a.com","cert":"x"},"backend":{"type":"socks"}}`),
-		"pk not a key":         base + "&pk=AAAA",
-		"pk not PEM in JSON":   jsonURL(`{"transport":{"type":"slipstream","domain":"a.com"},"backend":{"type":"ssh","pk":"x"}}`),
+		// Go parses this block, but not its own encoding of it.
+		"cert that can't be re-encoded": jsonURL(`{"transport":{"type":"slipstream","domain":"a.com","cert":"-----BEGIN CERTIFICATE-----\n\r-----END Proc-Type: 4\t\r\n\n-----END CERTIFICATE-----\n"},"backend":{"type":"socks"}}`),
+		"pk not a key":                  base + "&pk=AAAA",
+		"pk not PEM in JSON":            jsonURL(`{"transport":{"type":"slipstream","domain":"a.com"},"backend":{"type":"ssh","pk":"x"}}`),
 	}
 	for name, u := range tests {
 		t.Run(name, func(t *testing.T) {
