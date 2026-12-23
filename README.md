@@ -223,3 +223,7 @@ Automatic migration from YAML config (`config.yaml`) to JSON is performed on fir
 
 - [dnstm](https://github.com/net2share/dnstm) — DNS Tunnel Manager (server-side)
 - [go-corelib](https://github.com/net2share/go-corelib) — Shared Go library
+
+## License
+
+[MIT](LICENSE)
