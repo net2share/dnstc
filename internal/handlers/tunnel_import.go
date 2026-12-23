@@ -17,10 +17,9 @@ func init() {
 
 // HandleTunnelImport imports a tunnel from a dnst:// URL.
 func HandleTunnelImport(ctx *actions.Context) error {
-	cfg, err := LoadConfig(ctx)
+	cfg, err := loadOrNewConfig(ctx)
 	if err != nil {
-		cfg = config.Default()
-		ctx.Config = cfg
+		return err
 	}
 
 	url := ctx.GetString("url")
@@ -59,6 +58,7 @@ func HandleTunnelImport(ctx *actions.Context) error {
 
 	// Only a valid tunnel gets its files written
 	if err := saveImportedFiles(cc, tc); err != nil {
+		removeImportedFiles(tc)
 		cfg.Tunnels = cfg.Tunnels[:len(cfg.Tunnels)-1]
 		return err
 	}
@@ -69,6 +69,7 @@ func HandleTunnelImport(ctx *actions.Context) error {
 	}
 
 	if err := cfg.Save(); err != nil {
+		removeImportedFiles(tc)
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 	NotifyDaemonReload()
@@ -91,13 +92,26 @@ func HandleTunnelImport(ctx *actions.Context) error {
 }
 
 // importTag returns the shared tag if it can name a new tunnel here, or a
-// generated one: a shared tag is a free-form label (spec §2.5).
+// generated one: a shared tag is a free-form label (spec §2.5). A tag whose
+// files belong to another tunnel, such as a renamed one, is taken too.
 func importTag(shared string, cfg *config.Config) string {
 	tag := config.NormalizeTag(shared)
-	if config.ValidateTag(tag) != nil || cfg.GetTunnelByTag(tag) != nil {
+	if config.ValidateTag(tag) != nil || cfg.GetTunnelByTag(tag) != nil || filesInUse(tag, cfg) {
 		return config.GenerateUniqueTag(cfg.Tunnels)
 	}
 	return tag
+}
+
+func certPath(tag string) string { return filepath.Join(config.ConfigDir(), tag+".cert.pem") }
+func keyPath(tag string) string  { return filepath.Join(config.ConfigDir(), tag+".key.pem") }
+
+func filesInUse(tag string, cfg *config.Config) bool {
+	for _, t := range cfg.Tunnels {
+		if (t.Slipstream != nil && t.Slipstream.Cert == certPath(tag)) || (t.SSH != nil && t.SSH.Key == keyPath(tag)) {
+			return true
+		}
+	}
+	return false
 }
 
 // importedTunnel maps a shared configuration to a tunnel. The certificate and
@@ -114,7 +128,7 @@ func importedTunnel(cc *clientcfg.ClientConfig, tag string, localPort int) (*con
 	switch tc.Transport {
 	case config.TransportSlipstream:
 		if cc.Transport.Cert != "" {
-			tc.Slipstream = &config.SlipstreamConfig{Cert: filepath.Join(config.ConfigDir(), tag+".cert.pem")}
+			tc.Slipstream = &config.SlipstreamConfig{Cert: certPath(tag)}
 		}
 	case config.TransportDNSTT:
 		tc.DNSTT = &config.DNSTTConfig{Pubkey: cc.Transport.PubKey}
@@ -130,7 +144,7 @@ func importedTunnel(cc *clientcfg.ClientConfig, tag string, localPort int) (*con
 	case config.BackendSSH:
 		tc.SSH = &config.SSHConfig{User: cc.Backend.User, Password: cc.Backend.Password}
 		if cc.Backend.PK != "" {
-			tc.SSH.Key = filepath.Join(config.ConfigDir(), tag+".key.pem")
+			tc.SSH.Key = keyPath(tag)
 		}
 	case config.BackendShadowsocks:
 		method := cc.Backend.Method
@@ -159,9 +173,23 @@ func saveImportedFiles(cc *clientcfg.ClientConfig, tc *config.TunnelConfig) erro
 		}
 	}
 	if tc.SSH != nil && tc.SSH.Key != "" {
+		// A leftover file would keep its own permissions.
+		if err := os.Remove(tc.SSH.Key); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to replace SSH key: %w", err)
+		}
 		if err := os.WriteFile(tc.SSH.Key, []byte(cc.Backend.PK), 0600); err != nil {
 			return fmt.Errorf("failed to save SSH key: %w", err)
 		}
 	}
 	return nil
+}
+
+// removeImportedFiles undoes saveImportedFiles after a failed import.
+func removeImportedFiles(tc *config.TunnelConfig) {
+	if tc.Slipstream != nil {
+		os.Remove(tc.Slipstream.Cert)
+	}
+	if tc.SSH != nil && tc.SSH.Key != "" {
+		os.Remove(tc.SSH.Key)
+	}
 }

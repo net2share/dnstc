@@ -14,17 +14,9 @@ func init() {
 
 // HandleTunnelAdd adds a new tunnel.
 func HandleTunnelAdd(ctx *actions.Context) error {
-	cfg, err := LoadConfig(ctx)
+	cfg, err := loadOrNewConfig(ctx)
 	if err != nil {
-		cfg = config.Default()
-		// Ensure default gateway port is available
-		gwPort := 1080
-		if !port.IsAvailable(gwPort) {
-			if p, pErr := port.GetAvailable(); pErr == nil {
-				cfg.Listen.SOCKS = fmt.Sprintf("127.0.0.1:%d", p)
-			}
-		}
-		ctx.Config = cfg
+		return err
 	}
 
 	transportStr := ctx.GetString("transport")

@@ -120,7 +120,7 @@ func (p *SlipstreamProvider) buildSIP003Args(tc *config.TunnelConfig, listenPort
 
 	args := []string{
 		"-s", tc.Shadowsocks.Server,
-		"-k", tc.Shadowsocks.Password,
+		"--password=" + tc.Shadowsocks.Password, // may start with "-"
 		"-m", method,
 		"-b", listenAddr,
 		"--plugin", pluginPath,

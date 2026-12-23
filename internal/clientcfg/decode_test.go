@@ -101,6 +101,22 @@ func TestDecodeCertificate(t *testing.T) {
 	}
 }
 
+// dnstm v0.7 shares the server's whole certificate file. Only the first
+// certificate is kept, never a private key.
+func TestDecodeCertificateFile(t *testing.T) {
+	leaf, ca := string(pem.EncodeToMemory(testCert(t))), string(pem.EncodeToMemory(testCert(t)))
+	key := toPEM("PRIVATE KEY", []byte("secret"))
+	for name, file := range map[string]string{"key first": key + leaf, "key last": leaf + key, "chain": leaf + ca} {
+		got := must[*ClientConfig](t)(Decode(jsonURL(`{"v":1,"transport":{"type":"slipstream","domain":"a.example.com.","cert":"` + strings.ReplaceAll(file, "\n", `\n`) + `"},"backend":{"type":"socks"}}`)))
+		if got.Transport.Cert != leaf {
+			t.Errorf("%s: cert = %q, want only the first certificate", name, got.Transport.Cert)
+		}
+		if got.Transport.Domain != "a.example.com" {
+			t.Errorf("domain = %q, want no trailing dot", got.Transport.Domain)
+		}
+	}
+}
+
 // A pk parameter has only the body of the key file, so the kind of key has
 // to be found again. The JSON form has the file as it is.
 func TestDecodePrivateKey(t *testing.T) {
@@ -157,6 +173,9 @@ func TestDecodeErrors(t *testing.T) {
 		"domain is an option":  "dnst://-doh/dnstt/socks",
 		"domain adds options":  jsonURL(`{"transport":{"type":"slipstream","domain":"a.com;resolver=9.9.9.9"},"backend":{"type":"socks"}}`),
 		"bad escape":           base + "%zz",
+		"secret in bad escape": "dnst://t.example.com/dnstt/socks?password=ab%hunter2",
+		"control characters":   base + "&user=u%1b%5b2J",
+		"control in method":    base + "&method=x%0ay",
 		"bad escape in tag":    base + "#%zz",
 		"pubkey not hex":       base + "&pubkey=" + strings.Repeat("z", 64),
 		"pubkey too short":     base + "&pubkey=abcd",

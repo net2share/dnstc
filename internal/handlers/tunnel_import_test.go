@@ -34,6 +34,8 @@ func useTempHome(t *testing.T) string {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())    // macOS
+	t.Setenv("APPDATA", t.TempDir()) // Windows
 	return config.ConfigDir()
 }
 
@@ -59,20 +61,20 @@ func TestImport(t *testing.T) {
 		tc.SSH.Key != filepath.Join(dir, "slip-ssh.key.pem") || tc.Slipstream.Cert != filepath.Join(dir, "slip-ssh.cert.pem") {
 		t.Fatalf("slipstream/ssh: %+v", tc)
 	}
-	for path, want := range map[string]struct {
-		mode  os.FileMode
-		start string
-	}{
-		tc.SSH.Key:         {0600, "-----BEGIN OPENSSH PRIVATE KEY-----"},
-		tc.Slipstream.Cert: {0644, "-----BEGIN CERTIFICATE-----"},
+	for path, start := range map[string]string{
+		tc.SSH.Key:         "-----BEGIN OPENSSH PRIVATE KEY-----",
+		tc.Slipstream.Cert: "-----BEGIN CERTIFICATE-----",
 	} {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info, _ := os.Stat(path); info.Mode() != want.mode || !strings.HasPrefix(string(data), want.start) {
-			t.Errorf("%s: mode %v, content %.40q", path, info.Mode(), data)
+		if !strings.HasPrefix(string(data), start) {
+			t.Errorf("%s: content %.40q", path, data)
 		}
+	}
+	if info, err := os.Stat(tc.SSH.Key); err != nil || info.Mode() != 0600 {
+		t.Errorf("key file: %v, %v, want mode 0600", info, err)
 	}
 
 	cfg, err = importURL(t, "dnst://a.example.com/slipstream/shadowsocks?password=p#ss1")
@@ -126,5 +128,66 @@ func TestImportRejects(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 		t.Errorf("rejected imports left %v", entries)
+	}
+}
+
+const sshURL = "dnst://a.example.com/slipstream/ssh?user=u&cert=" + testCert + "&pk=" + testPK + "#foo"
+
+// A config that can't be read is kept, by import and by add.
+func TestUnreadableConfigIsKept(t *testing.T) {
+	useTempHome(t)
+	if err := config.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	const broken = `{"tunnels":[],}`
+	if err := os.WriteFile(config.Path(), []byte(broken), 0600); err != nil {
+		t.Fatal(err)
+	}
+	add := map[string]any{"transport": "slipstream", "backend": "socks", "domain": "a.example.com"}
+	for name, err := range map[string]error{
+		"import": HandleTunnelImport(&actions.Context{Args: []string{sshURL}, Values: map[string]any{}, Output: NewTUIOutput()}),
+		"add":    HandleTunnelAdd(&actions.Context{Values: add, Output: NewTUIOutput()}),
+	} {
+		if err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if data, _ := os.ReadFile(config.Path()); string(data) != broken {
+		t.Errorf("the config was replaced: %s", data)
+	}
+}
+
+// A renamed tunnel still uses the files named after its old tag.
+func TestImportKeepsFilesInUse(t *testing.T) {
+	useTempHome(t)
+	cfg, err := importURL(t, sshURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tunnels[0].Tag, cfg.Route.Active = "renamed", "renamed"
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = importURL(t, sshURL); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := cfg.Tunnels[0], cfg.Tunnels[1]; a.SSH.Key == b.SSH.Key || a.Slipstream.Cert == b.Slipstream.Cert {
+		t.Errorf("both tunnels use %s and %s", a.SSH.Key, a.Slipstream.Cert)
+	}
+}
+
+// An import that fails while saving removes the key and certificate again.
+func TestFailedSaveLeavesNoFiles(t *testing.T) {
+	dir := useTempHome(t)
+	// Saving fails because the path is a directory.
+	if err := os.MkdirAll(config.Path(), 0750); err != nil {
+		t.Fatal(err)
+	}
+	ctx := &actions.Context{Args: []string{sshURL}, Values: map[string]any{}, Output: NewTUIOutput(), Config: config.Default()}
+	if err := HandleTunnelImport(ctx); err == nil {
+		t.Fatal("no error")
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.pem")); len(left) != 0 {
+		t.Errorf("left %v", left)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -65,12 +66,8 @@ func decodeJSON(payload string) (*ClientConfig, error) {
 func decodeReadable(payload string) (*ClientConfig, error) {
 	u, err := url.Parse(urlPrefix + payload)
 	if err != nil {
-		// Leave out the URL that url.Error quotes.
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			err = urlErr.Err
-		}
-		return nil, fmt.Errorf("invalid URL: %w", err)
+		// The error quotes the URL.
+		return nil, fmt.Errorf("the URL is malformed")
 	}
 	path := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(path) != 2 {
@@ -78,7 +75,7 @@ func decodeReadable(payload string) (*ClientConfig, error) {
 	}
 	params, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
-		return nil, fmt.Errorf("invalid URL parameters: %w", err)
+		return nil, fmt.Errorf("the URL's parameters are malformed")
 	}
 
 	cfg := &ClientConfig{
@@ -123,14 +120,22 @@ func decodeReadable(payload string) (*ClientConfig, error) {
 	return cfg, nil
 }
 
-// validate checks the values that end up in files and command lines.
+// validate checks and normalizes the values that end up in files, command
+// lines and on the terminal.
 func (c *ClientConfig) validate() error {
-	tr, be := c.Transport, c.Backend
+	tr, be := &c.Transport, &c.Backend
 	if tr.Type == "" || be.Type == "" {
 		return fmt.Errorf("the URL has no transport or backend type")
 	}
+	tr.Domain = strings.TrimSuffix(tr.Domain, ".")
 	if len(tr.Domain) > 253 || !domainRegex.MatchString(tr.Domain) {
-		return fmt.Errorf("invalid domain %q", tr.Domain)
+		return fmt.Errorf("the URL has no valid domain")
+	}
+	// These are shown on the terminal, where control characters act.
+	for _, v := range []string{be.User, be.Password, be.Method} {
+		if strings.ContainsFunc(v, unicode.IsControl) {
+			return fmt.Errorf("the user, password or method has control characters")
+		}
 	}
 	if tr.PubKey != "" {
 		if b, err := hex.DecodeString(tr.PubKey); err != nil || len(b) != 32 {
@@ -138,13 +143,11 @@ func (c *ClientConfig) validate() error {
 		}
 	}
 	if tr.Cert != "" {
-		block, _ := pem.Decode([]byte(tr.Cert))
-		if block == nil || block.Type != "CERTIFICATE" {
-			return fmt.Errorf("invalid certificate: not a PEM certificate")
-		}
-		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		cert, err := firstCertificate(tr.Cert)
+		if err != nil {
 			return fmt.Errorf("invalid certificate: %w", err)
 		}
+		tr.Cert = cert
 	}
 	if be.PK != "" {
 		if _, err := ssh.ParsePrivateKey([]byte(be.PK)); err != nil {
@@ -155,6 +158,26 @@ func (c *ClientConfig) validate() error {
 		}
 	}
 	return nil
+}
+
+// firstCertificate returns the first certificate of a PEM file. dnstm v0.7
+// shares the server's whole file, which may also hold a chain or the key, and
+// slipstream-client pins exactly one certificate.
+func firstCertificate(pemText string) (string, error) {
+	rest := []byte(pemText)
+	for {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			return "", fmt.Errorf("not a PEM certificate")
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return "", err
+		}
+		return toPEM(block.Type, block.Bytes), nil
+	}
 }
 
 // privateKeyPEM rebuilds the PEM file of a pk parameter. The parameter holds
