@@ -3,10 +3,12 @@ package handlers
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/net2share/dnstc/internal/actions"
 	"github.com/net2share/dnstc/internal/config"
 	"github.com/net2share/dnstc/internal/engine"
+	"github.com/net2share/dnstc/internal/port"
 )
 
 // LoadConfig loads and caches the configuration.
@@ -18,6 +20,28 @@ func LoadConfig(ctx *actions.Context) (*config.Config, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, err
+	}
+	ctx.Config = cfg
+	return cfg, nil
+}
+
+// loadOrNewConfig returns the config, or a default one when there is no
+// config file yet. A file that can't be read is an error, so that saving
+// never replaces it.
+func loadOrNewConfig(ctx *actions.Context) (*config.Config, error) {
+	cfg, err := LoadConfig(ctx)
+	if err == nil {
+		return cfg, nil
+	}
+	if _, statErr := os.Stat(config.Path()); !os.IsNotExist(statErr) {
+		return nil, err
+	}
+	cfg = config.Default()
+	// Ensure default gateway port is available
+	if !port.IsAvailable(1080) {
+		if p, pErr := port.GetAvailable(); pErr == nil {
+			cfg.Listen.SOCKS = fmt.Sprintf("127.0.0.1:%d", p)
+		}
 	}
 	ctx.Config = cfg
 	return cfg, nil

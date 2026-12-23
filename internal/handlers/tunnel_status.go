@@ -72,6 +72,11 @@ func HandleTunnelStatus(ctx *actions.Context) error {
 			actions.InfoRow{Key: "Resolver", Value: tc.Resolver})
 	}
 
+	if tc.SOCKS != nil {
+		infoCfg.Sections[0].Rows = append(infoCfg.Sections[0].Rows,
+			actions.InfoRow{Key: "SOCKS login", Value: tc.SOCKS.Login()})
+	}
+
 	if ctx.IsInteractive {
 		return ctx.Output.ShowInfo(infoCfg)
 	}
@@ -88,6 +93,9 @@ func HandleTunnelStatus(ctx *actions.Context) error {
 	}
 	if tc.Resolver != "" {
 		lines = append(lines, fmt.Sprintf("Resolver: %s", tc.Resolver))
+	}
+	if tc.SOCKS != nil {
+		lines = append(lines, fmt.Sprintf("SOCKS login: %s", tc.SOCKS.Login()))
 	}
 	ctx.Output.Box("Tunnel Status", lines)
 	return nil

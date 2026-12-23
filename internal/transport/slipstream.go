@@ -8,6 +8,9 @@ import (
 	"github.com/net2share/dnstc/internal/config"
 )
 
+// pluginOptEscaper escapes a value in SIP003 plugin options.
+var pluginOptEscaper = strings.NewReplacer(`\`, `\\`, `;`, `\;`, `=`, `\=`)
+
 func init() {
 	Register(&SlipstreamProvider{})
 }
@@ -111,10 +114,13 @@ func (p *SlipstreamProvider) buildSIP003Args(tc *config.TunnelConfig, listenPort
 
 	listenAddr := fmt.Sprintf("127.0.0.1:%d", listenPort)
 	pluginOpts := fmt.Sprintf("domain=%s;resolver=%s;", tc.Domain, resolver)
+	if tc.Slipstream != nil && tc.Slipstream.Cert != "" {
+		pluginOpts += "cert=" + pluginOptEscaper.Replace(tc.Slipstream.Cert) + ";"
+	}
 
 	args := []string{
 		"-s", tc.Shadowsocks.Server,
-		"-k", tc.Shadowsocks.Password,
+		"--password=" + tc.Shadowsocks.Password, // may start with "-"
 		"-m", method,
 		"-b", listenAddr,
 		"--plugin", pluginPath,
