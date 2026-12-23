@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/net2share/dnstc/internal/actions"
-	"github.com/net2share/dnstc/internal/config"
 	"github.com/net2share/dnstc/internal/engine"
 	"github.com/net2share/dnstc/internal/ipc"
 )
@@ -15,10 +14,9 @@ func init() {
 
 // HandleConfigGatewayPort sets the gateway proxy port.
 func HandleConfigGatewayPort(ctx *actions.Context) error {
-	cfg, err := LoadConfig(ctx)
+	cfg, err := loadOrNewConfig(ctx)
 	if err != nil {
-		cfg = config.Default()
-		ctx.Config = cfg
+		return err
 	}
 
 	portVal := ctx.GetInt("port")

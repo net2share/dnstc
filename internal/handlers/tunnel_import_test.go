@@ -58,7 +58,7 @@ func TestImport(t *testing.T) {
 	}
 	tc = cfg.GetTunnelByTag("slip-ssh")
 	if tc == nil || tc.SSH.User != "u" ||
-		tc.SSH.Key != filepath.Join(dir, "slip-ssh.key.pem") || tc.Slipstream.Cert != filepath.Join(dir, "slip-ssh.cert.pem") {
+		filepath.Dir(tc.SSH.Key) != dir || filepath.Dir(tc.Slipstream.Cert) != dir {
 		t.Fatalf("slipstream/ssh: %+v", tc)
 	}
 	for path, start := range map[string]string{
@@ -107,7 +107,7 @@ func TestImportTag(t *testing.T) {
 	}
 }
 
-// A URL that can't be imported leaves nothing behind.
+// A URL that can't be imported leaves no tunnel or file behind.
 func TestImportRejects(t *testing.T) {
 	dir := useTempHome(t)
 	for want, url := range map[string]string{
@@ -133,7 +133,7 @@ func TestImportRejects(t *testing.T) {
 
 const sshURL = "dnst://a.example.com/slipstream/ssh?user=u&cert=" + testCert + "&pk=" + testPK + "#foo"
 
-// A config that can't be read is kept, by import and by add.
+// A config that can't be read is kept by every command that changes it.
 func TestUnreadableConfigIsKept(t *testing.T) {
 	useTempHome(t)
 	if err := config.EnsureDirs(); err != nil {
@@ -147,6 +147,7 @@ func TestUnreadableConfigIsKept(t *testing.T) {
 	for name, err := range map[string]error{
 		"import": HandleTunnelImport(&actions.Context{Args: []string{sshURL}, Values: map[string]any{}, Output: NewTUIOutput()}),
 		"add":    HandleTunnelAdd(&actions.Context{Values: add, Output: NewTUIOutput()}),
+		"port":   HandleConfigGatewayPort(&actions.Context{Values: map[string]any{"port": 18080}, Output: NewTUIOutput()}),
 	} {
 		if err == nil {
 			t.Errorf("%s: no error", name)
@@ -157,11 +158,16 @@ func TestUnreadableConfigIsKept(t *testing.T) {
 	}
 }
 
-// A renamed tunnel still uses the files named after its old tag.
-func TestImportKeepsFilesInUse(t *testing.T) {
-	useTempHome(t)
+// Importing never changes a file that is already there, such as the key of a
+// renamed tunnel or one the user made.
+func TestImportKeepsExistingFiles(t *testing.T) {
+	dir := useTempHome(t)
 	cfg, err := importURL(t, sshURL)
 	if err != nil {
+		t.Fatal(err)
+	}
+	mine := filepath.Join(dir, "foo.key.pem")
+	if err := os.WriteFile(mine, []byte("mine"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Tunnels[0].Tag, cfg.Route.Active = "renamed", "renamed"
@@ -171,23 +177,30 @@ func TestImportKeepsFilesInUse(t *testing.T) {
 	if cfg, err = importURL(t, sshURL); err != nil {
 		t.Fatal(err)
 	}
-	if a, b := cfg.Tunnels[0], cfg.Tunnels[1]; a.SSH.Key == b.SSH.Key || a.Slipstream.Cert == b.Slipstream.Cert {
-		t.Errorf("both tunnels use %s and %s", a.SSH.Key, a.Slipstream.Cert)
+	if a, b := cfg.Tunnels[0], cfg.Tunnels[1]; b.Tag != "foo" || a.SSH.Key == b.SSH.Key || a.Slipstream.Cert == b.Slipstream.Cert {
+		t.Errorf("%s uses %s and %s, %s uses %s and %s", a.Tag, a.SSH.Key, a.Slipstream.Cert, b.Tag, b.SSH.Key, b.Slipstream.Cert)
+	}
+	if data, _ := os.ReadFile(mine); string(data) != "mine" {
+		t.Errorf("the user's file now has %q", data)
 	}
 }
 
-// An import that fails while saving removes the key and certificate again.
+// An import that fails while saving removes its own files, and no others.
 func TestFailedSaveLeavesNoFiles(t *testing.T) {
 	dir := useTempHome(t)
 	// Saving fails because the path is a directory.
 	if err := os.MkdirAll(config.Path(), 0750); err != nil {
 		t.Fatal(err)
 	}
+	mine := filepath.Join(dir, "foo.key.pem")
+	if err := os.WriteFile(mine, []byte("mine"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	ctx := &actions.Context{Args: []string{sshURL}, Values: map[string]any{}, Output: NewTUIOutput(), Config: config.Default()}
 	if err := HandleTunnelImport(ctx); err == nil {
 		t.Fatal("no error")
 	}
-	if left, _ := filepath.Glob(filepath.Join(dir, "*.pem")); len(left) != 0 {
-		t.Errorf("left %v", left)
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.pem")); len(left) != 1 || left[0] != mine {
+		t.Errorf("left %v, want only %s", left, mine)
 	}
 }

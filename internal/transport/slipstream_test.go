@@ -19,7 +19,7 @@ func TestSIP003Cert(t *testing.T) {
 	t.Setenv("DNSTC_SSLOCAL_PATH", bin)
 
 	tc := &config.TunnelConfig{Transport: config.TransportSlipstream, Backend: config.BackendShadowsocks, Domain: "a.example.com",
-		Shadowsocks: &config.ShadowsocksConfig{Server: "127.0.0.1:8388", Password: "p"}}
+		Shadowsocks: &config.ShadowsocksConfig{Server: "127.0.0.1:8388", Password: "-p"}}
 	for cert, want := range map[string]string{
 		"":              `domain=a.example.com;resolver=1.1.1.1:53;`,
 		`C:\a;b=c.pem`:  `domain=a.example.com;resolver=1.1.1.1:53;cert=C:\\a\;b\=c.pem;`,
@@ -29,6 +29,9 @@ func TestSIP003Cert(t *testing.T) {
 		_, args, err := (&SlipstreamProvider{}).BuildArgs(tc, 1080, "1.1.1.1:53")
 		if err != nil {
 			t.Fatal(err)
+		}
+		if !slices.Contains(args, "--password=-p") {
+			t.Errorf("args = %q: sslocal takes a password with a dash only after =", args)
 		}
 		if i := slices.Index(args, "--plugin-opts"); i < 0 || args[i+1] != want {
 			t.Errorf("args = %q, want plugin options %q", args, want)

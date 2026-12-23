@@ -150,6 +150,14 @@ func TestDecodePrivateKey(t *testing.T) {
 		}
 	}
 
+	// openssl puts the curve's parameters before an EC key.
+	want := string(pem.EncodeToMemory(blocks["ec"]))
+	file := strings.ReplaceAll(toPEM("EC PARAMETERS", []byte{6, 1, 1})+want, "\n", `\n`)
+	got := must[*ClientConfig](t)(Decode(jsonURL(`{"v":1,"transport":{"type":"slipstream","domain":"a.example.com"},"backend":{"type":"ssh","user":"u","key":"` + file + `"}}`)))
+	if got.Backend.PK != want {
+		t.Errorf("pk = %q, want only the key", got.Backend.PK)
+	}
+
 	locked := must[*pem.Block](t)(ssh.MarshalPrivateKeyWithPassphrase(edKey, "", []byte("secret")))
 	if _, err := Decode("dnst://a.example.com/slipstream/ssh?user=u&pk=" + b64(locked.Bytes)); err == nil || !strings.Contains(err.Error(), "passphrase") {
 		t.Errorf("key with a passphrase: %v", err)
@@ -175,6 +183,8 @@ func TestDecodeErrors(t *testing.T) {
 		"bad escape":           base + "%zz",
 		"secret in bad escape": "dnst://t.example.com/dnstt/socks?password=ab%hunter2",
 		"control characters":   base + "&user=u%1b%5b2J",
+		"control in password":  "dnst://t.example.com/dnstt/socks?password=hunter2%07",
+		"not UTF-8":            "dnst://t.example.com/dnstt/socks?password=hunter2%e9",
 		"control in method":    base + "&method=x%0ay",
 		"bad escape in tag":    base + "#%zz",
 		"pubkey not hex":       base + "&pubkey=" + strings.Repeat("z", 64),

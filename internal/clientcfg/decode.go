@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -131,10 +132,11 @@ func (c *ClientConfig) validate() error {
 	if len(tr.Domain) > 253 || !domainRegex.MatchString(tr.Domain) {
 		return fmt.Errorf("the URL has no valid domain")
 	}
-	// These are shown on the terminal, where control characters act.
+	// These are shown on the terminal, where control characters act, and saved
+	// as JSON, which can't hold invalid UTF-8.
 	for _, v := range []string{be.User, be.Password, be.Method} {
-		if strings.ContainsFunc(v, unicode.IsControl) {
-			return fmt.Errorf("the user, password or method has control characters")
+		if !utf8.ValidString(v) || strings.ContainsFunc(v, unicode.IsControl) {
+			return fmt.Errorf("the user, password or method has invalid characters")
 		}
 	}
 	if tr.PubKey != "" {
@@ -143,14 +145,23 @@ func (c *ClientConfig) validate() error {
 		}
 	}
 	if tr.Cert != "" {
-		cert, err := firstCertificate(tr.Cert)
+		cert, err := firstBlock(tr.Cert, "CERTIFICATE")
 		if err != nil {
+			return fmt.Errorf("invalid certificate: %w", err)
+		}
+		block, _ := pem.Decode([]byte(cert))
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
 			return fmt.Errorf("invalid certificate: %w", err)
 		}
 		tr.Cert = cert
 	}
 	if be.PK != "" {
-		if _, err := ssh.ParsePrivateKey([]byte(be.PK)); err != nil {
+		key, err := firstBlock(be.PK, "PRIVATE KEY")
+		if err != nil {
+			return fmt.Errorf("invalid SSH private key: %w", err)
+		}
+		be.PK = key
+		if _, err := ssh.ParsePrivateKey([]byte(key)); err != nil {
 			if isPassphraseError(err) {
 				return fmt.Errorf("the SSH private key has a passphrase, which isn't supported")
 			}
@@ -160,23 +171,19 @@ func (c *ClientConfig) validate() error {
 	return nil
 }
 
-// firstCertificate returns the first certificate of a PEM file. dnstm v0.7
-// shares the server's whole file, which may also hold a chain or the key, and
-// slipstream-client pins exactly one certificate.
-func firstCertificate(pemText string) (string, error) {
+// firstBlock returns, as PEM, the first block of a PEM file whose type ends in
+// blockType. dnstm v0.7 shares the server's whole file, which may hold more
+// than the one certificate or key that is needed.
+func firstBlock(pemText, blockType string) (string, error) {
 	rest := []byte(pemText)
 	for {
 		var block *pem.Block
 		if block, rest = pem.Decode(rest); block == nil {
-			return "", fmt.Errorf("not a PEM certificate")
+			return "", fmt.Errorf("no PEM %s", strings.ToLower(blockType))
 		}
-		if block.Type != "CERTIFICATE" {
-			continue
+		if strings.HasSuffix(block.Type, blockType) {
+			return string(pem.EncodeToMemory(block)), nil
 		}
-		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-			return "", err
-		}
-		return toPEM(block.Type, block.Bytes), nil
 	}
 }
 
