@@ -15,7 +15,7 @@ func init() {
 	actions.SetHandler(actions.ActionTunnelImport, HandleTunnelImport)
 }
 
-// HandleTunnelImport imports a tunnel from a dnstm:// URL.
+// HandleTunnelImport imports a tunnel from a dnst:// URL.
 func HandleTunnelImport(ctx *actions.Context) error {
 	cfg, err := LoadConfig(ctx)
 	if err != nil {
@@ -37,98 +37,30 @@ func HandleTunnelImport(ctx *actions.Context) error {
 		return fmt.Errorf("failed to decode URL: %w", err)
 	}
 
-	// Map transport type
-	transportType := config.TransportType(cc.Transport.Type)
-	if transportType != config.TransportSlipstream && transportType != config.TransportDNSTT {
-		return fmt.Errorf("unsupported transport type: %s", cc.Transport.Type)
-	}
-
-	// Map backend type
-	backendType := config.BackendType(cc.Backend.Type)
-	if backendType != config.BackendSOCKS && backendType != config.BackendSSH && backendType != config.BackendShadowsocks {
-		return fmt.Errorf("unsupported backend type: %s", cc.Backend.Type)
-	}
-
-	// Generate unique tag
-	tag := cc.Tag
-	if tag == "" {
-		tag = config.GenerateUniqueTag(cfg.Tunnels)
-	} else {
-		tag = config.NormalizeTag(tag)
-		if cfg.GetTunnelByTag(tag) != nil {
-			tag = config.GenerateUniqueTag(cfg.Tunnels)
-		}
-	}
-
 	// Auto-assign port
 	localPort, err := port.GetAvailable()
 	if err != nil {
 		return fmt.Errorf("failed to find available port: %w", err)
 	}
 
-	tc := config.TunnelConfig{
-		Tag:       tag,
-		Transport: transportType,
-		Backend:   backendType,
-		Domain:    cc.Transport.Domain,
-		Port:      localPort,
+	tc, err := importedTunnel(cc, importTag(cc.Tag, cfg), localPort)
+	if err != nil {
+		return err
 	}
-
-	configDir := config.ConfigDir()
-
-	// Transport-specific config
-	switch transportType {
-	case config.TransportSlipstream:
-		if cc.Transport.Cert != "" {
-			certPath := filepath.Join(configDir, tag+".cert.pem")
-			if err := os.WriteFile(certPath, []byte(cc.Transport.Cert), 0644); err != nil {
-				return fmt.Errorf("failed to save certificate: %w", err)
-			}
-			tc.Slipstream = &config.SlipstreamConfig{Cert: certPath}
-		}
-	case config.TransportDNSTT:
-		if cc.Transport.PubKey == "" {
-			return fmt.Errorf("DNSTT transport requires a public key")
-		}
-		tc.DNSTT = &config.DNSTTConfig{Pubkey: cc.Transport.PubKey}
-	}
-
-	// Backend-specific config
-	switch backendType {
-	case config.BackendSSH:
-		if cc.Backend.User == "" {
-			return fmt.Errorf("SSH backend requires a user")
-		}
-		sshCfg := &config.SSHConfig{
-			User:     cc.Backend.User,
-			Password: cc.Backend.Password,
-		}
-		if cc.Backend.Key != "" {
-			keyPath := filepath.Join(configDir, tag+".key.pem")
-			if err := os.WriteFile(keyPath, []byte(cc.Backend.Key), 0600); err != nil {
-				return fmt.Errorf("failed to save SSH key: %w", err)
-			}
-			sshCfg.Key = keyPath
-		}
-		tc.SSH = sshCfg
-	case config.BackendShadowsocks:
-		method := cc.Backend.Method
-		if method == "" {
-			method = "aes-256-gcm"
-		}
-		tc.Shadowsocks = &config.ShadowsocksConfig{
-			Server:   "127.0.0.1:8388",
-			Password: cc.Backend.Password,
-			Method:   method,
-		}
-	}
+	tag := tc.Tag
 
 	// Validate
-	cfg.Tunnels = append(cfg.Tunnels, tc)
+	cfg.Tunnels = append(cfg.Tunnels, *tc)
 	if err := cfg.Validate(); err != nil {
 		// Remove the just-added tunnel on validation failure
 		cfg.Tunnels = cfg.Tunnels[:len(cfg.Tunnels)-1]
 		return fmt.Errorf("validation failed: %w", err)
+	}
+
+	// Only a valid tunnel gets its files written
+	if err := saveImportedFiles(cc, tc); err != nil {
+		cfg.Tunnels = cfg.Tunnels[:len(cfg.Tunnels)-1]
+		return err
 	}
 
 	// Set as active if no active tunnel
@@ -142,14 +74,94 @@ func HandleTunnelImport(ctx *actions.Context) error {
 	NotifyDaemonReload()
 
 	ctx.Output.Success(fmt.Sprintf("Tunnel '%s' imported!", tag))
-	ctx.Output.Status(fmt.Sprintf("Transport: %s", config.GetTransportTypeDisplayName(transportType)))
-	ctx.Output.Status(fmt.Sprintf("Backend: %s", config.GetBackendTypeDisplayName(backendType)))
-	ctx.Output.Status(fmt.Sprintf("Domain: %s", cc.Transport.Domain))
+	ctx.Output.Status(fmt.Sprintf("Transport: %s", config.GetTransportTypeDisplayName(tc.Transport)))
+	ctx.Output.Status(fmt.Sprintf("Backend: %s", config.GetBackendTypeDisplayName(tc.Backend)))
+	ctx.Output.Status(fmt.Sprintf("Domain: %s", tc.Domain))
 	ctx.Output.Status(fmt.Sprintf("Local port: %d", localPort))
+
+	if tc.SOCKS != nil {
+		ctx.Output.Status(fmt.Sprintf("SOCKS login (set it in your app): %s", tc.SOCKS.Login()))
+	}
 
 	if cfg.Route.Active == tag {
 		ctx.Output.Info("Set as active tunnel")
 	}
 
+	return nil
+}
+
+// importTag returns the shared tag if it can name a new tunnel here, or a
+// generated one: a shared tag is a free-form label (spec §2.5).
+func importTag(shared string, cfg *config.Config) string {
+	tag := config.NormalizeTag(shared)
+	if config.ValidateTag(tag) != nil || cfg.GetTunnelByTag(tag) != nil {
+		return config.GenerateUniqueTag(cfg.Tunnels)
+	}
+	return tag
+}
+
+// importedTunnel maps a shared configuration to a tunnel. The certificate and
+// key paths it sets are written by saveImportedFiles.
+func importedTunnel(cc *clientcfg.ClientConfig, tag string, localPort int) (*config.TunnelConfig, error) {
+	tc := &config.TunnelConfig{
+		Tag:       tag,
+		Transport: config.TransportType(cc.Transport.Type),
+		Backend:   config.BackendType(cc.Backend.Type),
+		Domain:    cc.Transport.Domain,
+		Port:      localPort,
+	}
+
+	switch tc.Transport {
+	case config.TransportSlipstream:
+		if cc.Transport.Cert != "" {
+			tc.Slipstream = &config.SlipstreamConfig{Cert: filepath.Join(config.ConfigDir(), tag+".cert.pem")}
+		}
+	case config.TransportDNSTT:
+		tc.DNSTT = &config.DNSTTConfig{Pubkey: cc.Transport.PubKey}
+	default:
+		return nil, fmt.Errorf("dnstc does not support the %q transport", cc.Transport.Type)
+	}
+
+	switch tc.Backend {
+	case config.BackendSOCKS:
+		if cc.Backend.User != "" {
+			tc.SOCKS = &config.SOCKSConfig{User: cc.Backend.User, Password: cc.Backend.Password}
+		}
+	case config.BackendSSH:
+		tc.SSH = &config.SSHConfig{User: cc.Backend.User, Password: cc.Backend.Password}
+		if cc.Backend.PK != "" {
+			tc.SSH.Key = filepath.Join(config.ConfigDir(), tag+".key.pem")
+		}
+	case config.BackendShadowsocks:
+		method := cc.Backend.Method
+		if method == "" {
+			method = "aes-256-gcm"
+		}
+		tc.Shadowsocks = &config.ShadowsocksConfig{
+			Server:   "127.0.0.1:8388", // unused: slipstream carries the traffic
+			Password: cc.Backend.Password,
+			Method:   method,
+		}
+	default:
+		return nil, fmt.Errorf("dnstc does not support the %q backend", cc.Backend.Type)
+	}
+	return tc, nil
+}
+
+// saveImportedFiles writes the certificate and key that tc refers to.
+func saveImportedFiles(cc *clientcfg.ClientConfig, tc *config.TunnelConfig) error {
+	if err := config.EnsureDirs(); err != nil {
+		return fmt.Errorf("failed to create config directory: %w", err)
+	}
+	if tc.Slipstream != nil {
+		if err := os.WriteFile(tc.Slipstream.Cert, []byte(cc.Transport.Cert), 0644); err != nil {
+			return fmt.Errorf("failed to save certificate: %w", err)
+		}
+	}
+	if tc.SSH != nil && tc.SSH.Key != "" {
+		if err := os.WriteFile(tc.SSH.Key, []byte(cc.Backend.PK), 0600); err != nil {
+			return fmt.Errorf("failed to save SSH key: %w", err)
+		}
+	}
 	return nil
 }

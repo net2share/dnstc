@@ -88,8 +88,8 @@ func init() {
 		ID:        ActionTunnelImport,
 		Parent:    ActionTunnel,
 		Use:       "import",
-		Short:     "Import a tunnel from a dnstm:// URL",
-		Long:      "Import a tunnel configuration from a shared dnstm:// URL",
+		Short:     "Import a tunnel from a dnst:// URL",
+		Long:      "Import a tunnel configuration from a shared dnst:// URL",
 		MenuLabel: "Import",
 		Inputs: []InputField{
 			{
@@ -97,8 +97,8 @@ func init() {
 				Label:       "URL",
 				Type:        InputTypeText,
 				Required:    true,
-				Placeholder: "dnstm://...",
-				Description: "The dnstm:// URL to import",
+				Placeholder: "dnst://...",
+				Description: "The dnst:// URL to import",
 			},
 		},
 	})

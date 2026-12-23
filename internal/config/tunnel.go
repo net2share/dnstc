@@ -1,5 +1,7 @@
 package config
 
+import "fmt"
+
 // TransportType defines the type of transport.
 type TransportType string
 
@@ -30,6 +32,7 @@ type TunnelConfig struct {
 	DNSTT       *DNSTTConfig       `json:"dnstt,omitempty"`
 	Shadowsocks *ShadowsocksConfig `json:"shadowsocks,omitempty"`
 	SSH         *SSHConfig         `json:"ssh,omitempty"`
+	SOCKS       *SOCKSConfig       `json:"socks,omitempty"`
 }
 
 // SlipstreamConfig holds Slipstream-specific configuration.
@@ -54,6 +57,18 @@ type SSHConfig struct {
 	User     string `json:"user"`
 	Password string `json:"password,omitempty"`
 	Key      string `json:"key,omitempty"` // path to PEM private key file
+}
+
+// SOCKSConfig holds the login of the server's SOCKS proxy. dnstc only relays
+// the connection, so the apps that use the tunnel have to log in.
+type SOCKSConfig struct {
+	User     string `json:"user"`
+	Password string `json:"password,omitempty"`
+}
+
+// Login describes the login for display.
+func (s *SOCKSConfig) Login() string {
+	return fmt.Sprintf("user %s, password %s", s.User, s.Password)
 }
 
 // IsEnabled returns true if the tunnel is enabled.
