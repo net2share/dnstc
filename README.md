@@ -1,5 +1,8 @@
 # DNS Tunnel Client (dnstc)
 
+> [!IMPORTANT]
+> dnstc will be archived. [dnstm](https://github.com/net2share/dnstm) is getting a client side of its own, planned for dnstm 1.0, which takes its place. Until then this repository stays as it is: please do not start new work here.
+
 A cross-platform CLI tool for managing DNS tunnel connections. Supports multiple transport and backend types with both interactive TUI and CLI interfaces.
 
 ## Features
