@@ -68,6 +68,11 @@ Tunnels auto-start when the service starts (including after reboot). Config chan
 
 Logs are available via `journalctl -u dnstc`.
 
+Without systemd (macOS, some Linux systems), first run `dnstc install` and add or import a tunnel. Then run `dnstc daemon run` and keep that terminal open: it starts the tunnels. In a second terminal, `dnstc daemon status` shows the proxy address (usually `127.0.0.1:1080`), and `dnstc` opens the menu. If you add another tunnel later, run `dnstc daemon start` there.
+
+- **macOS**: dnstc runs only DNSTT tunnels. `dnstc install` shows an error for `slipstream-client`: ignore it.
+- **Windows**: dnstc can't download its tunnel programs. Use the [manual setup](https://github.com/net2share/dnstm/blob/main/docs/CLIENT.md#manual-setup) for DNSTT and VayDNS tunnels. Slipstream has no Windows version there.
+
 ### CLI Commands
 
 #### Install & Update
